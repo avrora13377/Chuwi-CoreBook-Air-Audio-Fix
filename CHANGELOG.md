@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Fixed
+- **Air Plus audio clipping and loss of sound on the Fedora setup in
+  [#3](https://github.com/avrora13377/Chuwi-CoreBook-Air-Audio-Fix/issues/3).**
+  The keep-alive now checks the speaker mixer controls and playback state.
+  When ALSA controls `0x22`, only `0x23` follows it, including during shutdown.
+  The original `0x11` route still drives both outputs. Thanks to
+  [me-ra-n](https://github.com/me-ra-n) for the workaround, logs and hardware test.
 - **GPIO4 was released right after boot.** `corebook-speakers.service` was `Type=oneshot` with
   `RemainAfterExit=no`; systemd killed the `gpioset` daemon (PA enable) when the script
   exited. Now `RemainAfterExit=yes` + `KillMode=process`.
@@ -17,6 +23,10 @@
 - libgpiod v2 (`--daemonize`) vs v1 handling; a missing `gpioset` is now an error.
 
 ### Added
+- Read-only Air Plus diagnostics with `python3 bin/maintain-stream.py --probe`
+  or `--watch 30`, plus offline tests for both speaker routes. Running the
+  script without arguments now prints a snapshot. The systemd unit already
+  supplies the interval needed for continuous operation.
 - **CoreBook X support (experimental)**: `corebook-x/aw88298-daemon.py`, a port of pacomont's
   AW88298 left-speaker daemon (GPL-2.0-or-later) with chip-id/subsystem guards, automatic hwdep and
   I2C bus discovery, direct ioctls and reconnect logic; `--probe` read-only mode; its own systemd

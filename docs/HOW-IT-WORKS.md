@@ -17,7 +17,7 @@ of the bring-up sequence.
 
 ## 2. Audio path
 
-The kernel's HDA auto-parser actually does most of the routing correctly:
+After bring-up, one possible mapping looks like this:
 
 ```
 PCM device (analog)  →  HDA stream tag 5
@@ -27,8 +27,23 @@ PCM device (analog)  →  HDA stream tag 5
                                                     SmartPA → speakers
 ```
 
-You can verify this binding in `/proc/asound/card1/codec#0`
-(`Converter: stream=5, channel=...` under nodes `0x22`/`0x23`).
+The stream tag is assigned dynamically. Step 8 of `pa-bringup.py` also writes
+tag 5, channels 0 and 1, format `0x0011` to these DACs before playback. Seeing
+tag 5 in a single dump cannot establish which DAC controls speaker volume.
+
+The Air Plus keep-alive checks the SN6180 vendor ID `0x14f120d1` and subsystem
+`0x20147054`. It looks for a unique Speaker playback control on `0x11` or
+`0x22`. Without that control it needs one active candidate, analog PCM playback
+and repeated observations. An unmanaged `0x22` with the boot assignment alone
+is insufficient. The writer remembers its route so an echo on `0x22` cannot
+become the source when `0x11` stops. It rechecks ownership on every sample.
+
+With `0x11` as source, the followers are `0x22` and `0x23`. With `0x22` as
+source, only `0x23` follows. The writer skips managed followers, mutes before
+rebinding, mirrors the lower of the two gain bytes and honors either mute bit.
+It checks the source again before unmuting and repairs dropped bindings or
+format changes. It never writes to the selected source. This invariant applies
+to the keep-alive only. The separate boot script still initializes both outputs.
 
 What the kernel cannot do: initialize the amplifier itself.
 
@@ -113,11 +128,11 @@ The reliable recipe (what `speaker-restore.sh` does):
 wpctl set-mute @DEFAULT_AUDIO_SINK@ 1   # force a state change...
 sleep 0.2
 wpctl set-mute @DEFAULT_AUDIO_SINK@ 0   # ...so WirePlumber re-applies volume
-wpctl set-volume @DEFAULT_AUDIO_SINK@ 1.0
 ```
 
-After this, `/proc/asound/card*/codec#0` shows both DACs as `[0x4a 0x4a]`
-(full volume, unmuted) and sound flows.
+The restore script only sets the volume if `COREBOOK_SINK_VOLUME` is configured.
+Check the mute bits and volume response at a low setting. A full-scale `0x4a`
+reading is unnecessary.
 
 > Historical note: a stale WirePlumber mute was also responsible for weeks of
 > confusion during reverse-engineering — the amp had been correctly configured

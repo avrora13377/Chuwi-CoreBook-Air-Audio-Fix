@@ -30,7 +30,7 @@ Details for the X are in [corebook-x/README.md](corebook-x/README.md).
 ## TL;DR
 
 ```
-# needs: python3 and the libgpiod tools (gpioset)
+# Air Plus needs Python 3.8+ and the libgpiod tools (gpioset)
 #   Arch/CachyOS: sudo pacman -S libgpiod      Debian/Ubuntu: sudo apt install gpiod
 #   Fedora:       sudo dnf install libgpiod-utils
 git clone https://github.com/avrora13377/Chuwi-CoreBook-Air-Audio-Fix
@@ -38,12 +38,28 @@ cd Chuwi-CoreBook-Air-Audio-Fix
 sudo ./install.sh
 ```
 
-Two systemd services are installed: one re-initializes the amplifier at every boot **and
-after every suspend/resume**, the other keeps the speaker DACs bound to the live audio
-stream. Remove everything with `sudo ./uninstall.sh`.
+On the Air Plus, one systemd service initializes the amplifier at boot and after
+resume. A second service keeps the speaker DACs bound to the live audio stream.
+The [CoreBook X](corebook-x/README.md) uses its own service. Run
+`sudo ./uninstall.sh` to remove the installed fix.
 
-If something is wrong, run `sudo ./diagnose.sh` and attach `/tmp/corebook-diagnose.txt`
-to an issue.
+## Updating an existing Air Plus installation
+
+If you used the temporary test from [issue #3](https://github.com/avrora13377/Chuwi-CoreBook-Air-Audio-Fix/issues/3),
+reboot first to clear the trial. Save any local edits to `maintain-stream.py`
+before updating. If you have a modified checkout, keep it and use a fresh clone
+as shown above.
+
+Pause all audio and lower the volume. The installer restarts the speaker services
+and can unmute the output. From a clean checkout on `main`, run
+
+```bash
+git pull --ff-only && sudo ./install.sh
+```
+
+The installer keeps your existing `/etc/default/corebook-audio`. No manual DAC
+selection is needed on the tested Fedora setup. Play something quietly and
+[check the selected route](#verify). If audio distorts, stop playback and mute.
 
 ---
 
@@ -61,8 +77,8 @@ Three more things must be right at the same time:
    as the system runs, not just during bring-up.
 2. **The sound server must not mute the speaker path.** WirePlumber/PipeWire can hold a stale
    mute that maps onto the speaker DACs while the mixer UI shows "unmuted".
-3. **DACs 0x22/0x23 must stay attached to the live PCM stream.** The HDA parser resets them
-   on every playback start/stop (this is what `maintain-stream.py` handles).
+3. **The I²S outputs must follow the live PCM stream.** The Air Plus keep-alive checks
+   the speaker mixer controls and PCM playback state to select the source DAC.
 
 ## What this fix does
 
@@ -73,9 +89,10 @@ hwdep interface and replays the Windows driver boot sequence: preamble, link con
 `bin/speaker-restore.sh` waits for the codec, holds GPIO4 high, runs the bring-up (up to 3
 attempts), then toggles WirePlumber mute so the DACs receive the mixer state.
 
-`bin/maintain-stream.py` (long-running) copies the live stream, format and gain from the
-analog speaker DAC 0x11 onto the I²S DACs 0x22/0x23, so the volume slider works and the amp
-is not left on without a stream. It reconnects on codec errors and mutes the DACs on stop.
+`bin/maintain-stream.py` (Air Plus only) follows the speaker DAC. With `0x11` as source
+it mirrors to `0x22` and `0x23`. With `0x22` as source it writes only to `0x23`, including
+on stop. If the route is ambiguous, the service waits for more information.
+See [the read-only check](#verify) to identify the route on your laptop.
 
 | Unit | Role |
 | ---- | ---- |
@@ -96,21 +113,36 @@ included, only the raw register/firmware data it sends to the hardware.
 | `COREBOOK_SINK_VOLUME` | empty | e.g. `0.4`: set the default sink volume after each restore. Empty = do not touch. |
 | `COREBOOK_GPIO_CHIP` / `COREBOOK_GPIO_LINE` | `0` / `4` | GPIO chip and line of the PA enable |
 | `ALLOW_NO_GPIO` | unset | `1` = continue even if GPIO4 cannot be held (not recommended) |
+| `COREBOOK_DAC_SOURCE` | `auto` | Air Plus keep-alive only. Use `0x11` or `0x22` only after checking the route. An override cannot make an ALSA-managed DAC a follower. |
 
-After editing: `sudo systemctl restart corebook-speakers`.
+For a source-only change, pause and mute first, then run `sudo systemctl restart corebook-speakers-keepalive`.
+Other settings take effect on the next full speaker restore.
 
 ## Verify
+
+On an Air Plus, run this from the checkout with your installed service left as it is.
+Start with the player paused, play quietly, toggle mute, then stop and wait for idle.
+Skip playback if you already hear clipping. No HDA device is opened by this check.
+
+```bash
+python3 bin/maintain-stream.py --watch 30
+```
+
+The report shows `stream/channel`, the two amp bytes and mixer controls for each
+DAC. It also shows a candidate source for that snapshot. Without arguments or
+with `--probe`, the script prints a single read-only snapshot. The systemd unit
+passes a polling interval to enable writes. Check its journal during playback
+for `source=0x22 followers=0x23` or `source=0x11 followers=0x22,0x23`.
 
 ```
 systemctl status corebook-speakers corebook-speakers-keepalive
 journalctl -u corebook-speakers -u corebook-speakers-keepalive -b
 pgrep -a gpioset                      # must show the process holding GPIO4
-grep -A8 'Node 0x22 \[' /proc/asound/card*/codec#* | grep -E 'Amp-Out|Converter'
 ```
 
-During playback, `0x22`/`0x23` should show the same stream as analog DAC `0x11` (often
-stream 5), not stream 0. Note that `Amp-Out vals [0x4a 0x4a]` only means *maximum* gain
-(`ofs=0x4a`), not "healthy" — with the volume slider lowered the value is smaller.
+During playback, `0x22` and `0x23` should share the same nonzero tag on channels 0 and 1.
+On the `0x22` route, `0x11` may stay at stream 0. The boot script also seeds tag 5 in
+silence. Check the PCM state and volume response too. `0x4a` is maximum gain.
 
 ## Troubleshooting
 
@@ -119,9 +151,8 @@ See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md). Quick list:
 - **Silent after boot / sound disappears after a while** — check `pgrep -a gpioset`. If
   nothing runs, GPIO4 is not held (missing `libgpiod` tools, or an old unit file where the
   `gpioset` daemon was killed when the oneshot service ended).
-- **Way too loud** — the DACs sit at maximum gain, the loudness comes from the amp table.
-  Lower the sink volume (`wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.4`) or set
-  `COREBOOK_SINK_VOLUME`.
+- **Clipping or unexpectedly loud audio** — pause and mute immediately. Leave playback
+  stopped and check [the Air Plus routing notes](docs/TROUBLESHOOTING.md#air-plus-routing).
 - **`journalctl -b | grep -i "ordering cycle"`** — a unit ordered `After=multi-user.target`
   while being `WantedBy=` it makes systemd drop a job. The shipped units avoid this.
 - **Anything else** — `sudo ./diagnose.sh`.
@@ -133,13 +164,20 @@ See [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md). Quick list:
 
 ## Scope & compatibility
 
-Tested on: CoreBook Air Plus (Ryzen 5 6600H, codec subsystem `0x20147054`), CachyOS,
-PipeWire; a second identical unit. The installer refuses to run if no Conexant codec is
+The original Air Plus fix was tested on two Ryzen 5 6600H units with CachyOS
+and PipeWire. On Fedora 45 COSMIC (kernel `7.3.9-300.fc45.x86_64`), an
+[Air Plus owner verified the automatic `0x22` route](https://github.com/avrora13377/Chuwi-CoreBook-Air-Audio-Fix/issues/3#issuecomment-7996748323)
+with playback, volume changes, mute and stop/start. The updated `0x11` route
+has offline test coverage. Hardware reports for that route are welcome.
+
+The installer refuses to run if no Conexant codec is
 found and requires `FORCE=1` on an unknown codec subsystem, because it writes raw vendor
 commands to the hardware. Other boards may need their own firmware (`8022Register` in the
 Windows driver's `ext-OEM-common.inf`), PA I²C address (`AMP_ADDR`) and init tables.
 
-Headphones, HDMI audio and microphones are unaffected.
+The Air Plus keep-alive requires SN6180 `0x14f120d1:0x20147054` and checks
+analog playback on PCM device 0. Forcing an installer profile does not bypass
+these checks.
 
 ## CoreBook X (experimental)
 
@@ -152,12 +190,18 @@ Start with a low volume and read [corebook-x/README.md](corebook-x/README.md) fi
 
 ## Tests
 
+`python3 tests/test_maintain_stream.py` exercises both Air Plus routes, malformed
+snapshots, pause, recovery and shutdown against a fake HDA codec. No root required.
+
 `python3 tests/test_corebook_x.py` checks the CoreBook X daemon against a fake codec and a fake
 amplifier (same registers, values and order as the original daemon). It does not replace testing
 on the real machine.
 
 ## Credits
 
+- Thanks to [me-ra-n](https://github.com/me-ra-n) for tracking down the
+  `0x22 → 0x23` workaround, sharing before/after logs and
+  [testing the automatic fix on a Fedora Air Plus](https://github.com/avrora13377/Chuwi-CoreBook-Air-Audio-Fix/issues/3#issuecomment-7996748323).
 - Reverse-engineered from the vendor driver with lots of framed-I²C packet capturing,
   disassembly and stubbornness.
 - [calyx01](https://github.com/calyx01/Chuwi-CoreBook-Air-Audio-Fix) - fork for the 14"

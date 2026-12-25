@@ -1,5 +1,40 @@
 # Troubleshooting
 
+## Air Plus routing
+
+If audio clips or becomes unexpectedly loud, stop playback and mute. Avoid
+full-volume tests. Keep the current installation in place while collecting a
+read-only trace from the checkout.
+
+```bash
+python3 bin/maintain-stream.py --watch 30 2>&1 | tee airplus-route.txt
+journalctl -b -u corebook-speakers-keepalive --no-pager -n 25 -o cat
+```
+
+If playback is comfortable, capture idle, quiet music, a small volume change,
+mute and the return to idle. The log shows each DAC as `stream/channel`.
+
+| Observation | Meaning |
+|---|---|
+| `source=0x11 followers=0x22,0x23` in the journal | The keep-alive follows the analog speaker DAC. |
+| `source=0x22 followers=0x23` | The keep-alive leaves `0x22` to ALSA. Only `0x23` follows it. |
+| `source=undecided` while idle | The diagnostic may need a playback sample. |
+| `waiting` during playback | Check for conflicting controls, another active stream, or the initial tag 5 / format `0x0011`. Share the trace instead of forcing a guess. |
+| `pcm0p=UNKNOWN` | The status for analog PCM device 0 is missing or unreadable. The writer will not start a new binding. |
+
+The diagnostic reads `/proc` only. It can run alongside a working keep-alive,
+so both DACs showing the same stream may be the result of that daemon.
+Note which version was running. `0x00` is a valid gain, `0x80` is its mute bit,
+and `0x4a` is maximum gain on the tested codec. Mute or stop the player before
+restarting the service. Older versions can also mute `0x22` when stopping.
+
+If you still see `maintain-stream issue #3: ... mode=auto` in the journal,
+that message alone does not distinguish an installed copy from the trial.
+Run `systemctl show -p ExecStart --value corebook-speakers-keepalive` to
+check the path. The installed script lives under `/usr/local/lib/corebook-audio/`.
+A path under `/run/corebook-airplus-issue3/` means the temporary trial is
+still active. Reboot to clear it before updating.
+
 ## Quick layer-by-layer check
 
 Run these after a fresh boot if speakers are silent:
@@ -9,16 +44,14 @@ Run these after a fresh boot if speakers are silent:
 systemctl status corebook-speakers
 journalctl -u corebook-speakers --no-pager | tail -20
 
-# 2) Is everything alive? Just re-run the restore script:
-sudo /usr/local/bin/corebook-speakers.sh
-# its last line prints PA status [0x7E] — expect a non-zero value like 0xfa
+# 2) Did the amplifier respond at boot?
+journalctl -b -u corebook-speakers --no-pager -o cat | grep 'PA status'
 
-# 3) Are the speaker DACs unmuted? (both should show [0x4a 0x4a])
-grep -A8 'Node 0x22 \[' /proc/asound/card1/codec#* | grep Amp-Out
+# 3) Check the DACs and PCM status, without changing volume.
+python3 bin/maintain-stream.py --probe
 
 # 4) Is anything actually playing through the right device?
 wpctl status          # default sink must be "Ryzen HD Audio Controller Analog Stereo"
-speaker-test -D plughw:1,0 -c2 -t sine -l1
 ```
 
 ## Symptoms
@@ -33,11 +66,13 @@ a different UID path; adjust `/run/user/*` handling in
 ### Silent after suspend/resume
 The resume hook is not installed or failed. It lives in
 `/usr/lib/systemd/system-sleep/corebook-audio`. Test with:
-`sudo systemctl start corebook-speakers`.
+pause playback, lower the volume and run `sudo systemctl restart corebook-speakers`.
+The restore script can unmute the output.
 
 ### Only one channel / very quiet
-Check both DAC amps (step 3 above). One showing `[0x80 0x80]` = muted:
-re-run the restore script; the mute-toggle forces WirePlumber to re-push.
+Check both DAC amps and the selected source (step 3 above). If a channel stays
+muted while the desktop shows sound enabled, pause playback, lower the volume
+and toggle mute from the desktop. Capture a trace before retrying.
 
 ### Headphones work, speakers never do
 That's the original bug — you're in the right repo. Headphone path doesn't go
