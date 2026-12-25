@@ -202,8 +202,6 @@ on the real machine.
 - Thanks to [me-ra-n](https://github.com/me-ra-n) for tracking down the
   `0x22 → 0x23` workaround, sharing before/after logs and
   [testing the automatic fix on a Fedora Air Plus](https://github.com/avrora13377/Chuwi-CoreBook-Air-Audio-Fix/issues/3#issuecomment-7996748323).
-- Reverse-engineered from the vendor driver with lots of framed-I²C packet capturing,
-  disassembly and stubbornness.
 - [calyx01](https://github.com/calyx01/Chuwi-CoreBook-Air-Audio-Fix) - fork for the 14"
   CoreBook Air: the DAC stream keep-alive idea, the HDA wire-format vs ioctl packing finding
   and libgpiod v2 handling.
