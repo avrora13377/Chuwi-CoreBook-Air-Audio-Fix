@@ -214,6 +214,7 @@ on the real machine.
 ## Thanks for testing:
 Corebook X:
 [BenoitAmauryHage](https://github.com/avrora13377/Chuwi-CoreBook-Air-Audio-Fix/issues/2)
+
 Corebook Air:
 [calyx01](https://github.com/calyx01/Chuwi-CoreBook-Air-Audio-Fix)
 [me-ra-n](https://github.com/avrora13377/Chuwi-CoreBook-Air-Audio-Fix/issues/3)
